@@ -1,0 +1,59 @@
+name: Direct discrepancy report
+
+on:
+  push:
+    branches: [master, val]
+    paths:
+      - "direct-report/**"
+      - ".github/workflows/direct-report.yml"
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "Nonproduction environment"
+        required: true
+        type: choice
+        options: [master, val]
+        default: master
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefix direct-report
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefix direct-report/runtime
+      - run: npm test --prefix direct-report
+      - run: npm run synth --prefix direct-report -- --context stage=master --quiet
+      - run: npm run synth --prefix direct-report -- --context stage=val --quiet
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
+    needs: validate
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.stage }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefix direct-report
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefix direct-report/runtime
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_OIDC_ROLE_TO_ASSUME }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ inputs.stage == 'master' && '677829493285' || '088925538735' }}
+      - name: Deploy disabled nonproduction service
+        working-directory: direct-report
+        env:
+          STAGE: ${{ inputs.stage }}
+        run: npx --no-install cdk deploy --app 'node app.cjs' --context "stage=$STAGE" --require-approval never
